@@ -203,6 +203,7 @@ try {
   modern.answers.push({ action: "accept", content: { confirm: true } })
   const revealed = await modern.call("cred_reveal", { name: "gen", reason: "the CLI needs it" })
   check("approved: the agent gets the value", revealed.structuredContent?.secret === "agent-new-pass-77", revealed)
+  check("…with the hint for hosts that redact it", /\[SECRET:/.test(revealed.content[0]?.text ?? ""))
   const before = modern.asked.length
   modern.answers.push({ action: "decline" })
   await modern.call("cred_reveal", { name: "gen", reason: "again" })

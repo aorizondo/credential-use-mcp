@@ -63,7 +63,9 @@ The credential needs an `http(s)` URL for a proxy: its origin is the only place 
   that credential close and must be reopened.
 - `cred_reveal { "name": "github", "reason": "the gh CLI needs GH_TOKEN" }`: the user approves
   this one read and you get the value. Use it only when a proxy cannot do the job, pass it
-  straight to where it is needed, and never repeat it in a message or a file.
+  straight to where it is needed, and never repeat it in a message. If it arrives as a marker
+  such as `[SECRET:cred-github:…]`, your host redacts secrets: write the marker as it is in the
+  command or file content, and the host puts the real value back when the tool runs.
 - `cred_remove { "name": "github" }`: the user confirms first.
 
 ## Events

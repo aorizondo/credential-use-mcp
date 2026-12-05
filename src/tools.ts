@@ -333,6 +333,11 @@ async function editCredential(
   })
 }
 
+/** Hosts that redact secrets (opencode-apex) show the agent a marker instead of the value. */
+const MARKER_HINT =
+  "If you see a marker such as [SECRET:…] instead of the value, your host redacts secrets: pass the marker as it is " +
+  "in tool arguments (commands, file contents); the host puts the real value back when the tool runs."
+
 /** What to tell the agent about the stored secret (whether its proposal was kept; never the value). */
 function secretOutcome(proposed: string | undefined, stored: string, unseen: string): string {
   if (!proposed) return unseen
@@ -393,7 +398,7 @@ async function revealCredential(
   if (!record) return failure(`No credential named "${name}".`)
   const secretFields = Object.fromEntries(record.protectedFields.filter((key) => record.fields[key]).map((key) => [key, record.fields[key]!]))
   const extra = Object.keys(secretFields).length > 0 ? ` Protected fields: ${Object.keys(secretFields).join(", ")} (in structuredContent).` : ""
-  return ok(`Secret of "${name}" (approved for this use only): ${record.password}${extra}`, {
+  return ok(`Secret of "${name}" (approved for this use only): ${record.password}${extra}\n${MARKER_HINT}`, {
     ok: true,
     credential: publicMeta(record),
     secret: record.password,

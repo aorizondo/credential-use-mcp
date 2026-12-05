@@ -25,7 +25,7 @@ export const INSTRUCTIONS = `credential-use keeps passwords, tokens and API keys
 - A task needs a secret the user has not stored: cred_add {name, kind, url…} without "secret"; the user types it and you never see it. Never ask for a secret in the chat.
 - You already have the secret (you generated it, or the user gave it to you): cred_add or cred_edit with "secret" and the other fields. The user checks or edits your values; nothing is saved until they submit.
 - To call an HTTP API with a stored credential: proxy_open {credential}. The user approves it for some minutes and/or requests; then send your requests to the returned http://127.0.0.1 URL (curl, fetch…). The proxy adds the authentication, so do not add your own. Close it with proxy_close when done. A 403 from a proxy means its approval ran out: call proxy_open again.
-- You need the value itself (a CLI flag, a config file) and a proxy cannot help: cred_reveal {name, reason}. The user approves each read. Never echo the value back.
+- You need the value itself (a CLI flag, a config file) and a proxy cannot help: cred_reveal {name, reason}. The user approves each read. Never echo the value back. If it arrives as a marker like [SECRET:…], your host redacts secrets: use the marker as it is in tool arguments and the host restores the value when the tool runs.
 - cred_list shows names, kinds and hosts only. cred_remove deletes one after the user confirms.
 - The event "credentials.changed" fires when a credential is added, updated or removed. For worked examples read the skill credential-use.`
 
