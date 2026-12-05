@@ -1,0 +1,62 @@
+{
+  "name": "credential-use-mcp",
+  "version": "0.1.0",
+  "description": "MCP server (stdio) that lets an AI agent use passwords, tokens and API keys without seeing them: a KeePassXC (KDBX) store, credential forms over MCP elicitation, and local authenticated HTTP proxies the user approves",
+  "license": "MIT",
+  "author": "Antonio Orizondo Leyva",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aorizondo/credential-use-mcp.git"
+  },
+  "homepage": "https://github.com/aorizondo/credential-use-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/aorizondo/credential-use-mcp/issues"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "credentials",
+    "secrets",
+    "keepass",
+    "keepassxc",
+    "kdbx",
+    "elicitation",
+    "proxy",
+    "opencode",
+    "claude-code"
+  ],
+  "type": "module",
+  "bin": {
+    "credential-use-mcp": "dist/src/index.js"
+  },
+  "main": "dist/src/index.js",
+  "files": [
+    "dist/src",
+    "skills",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x dist/src/index.js",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "bun test/tools.test.ts && npm run build && node test/stdio.test.mjs",
+    "prepublishOnly": "npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.4.0",
+    "@opentunnel/client": "^0.7.0",
+    "hash-wasm": "^4.12.0",
+    "kdbxweb": "^2.1.1",
+    "zod": "^4.2.0"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
+    "@types/node": "^22.0.0",
+    "bun-types": "^1.1.0",
+    "typescript": "^5.5.0"
+  }
+}

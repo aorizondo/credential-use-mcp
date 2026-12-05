@@ -1,0 +1,115 @@
+/**
+ * The MCP server: instructions, tools, the `credentials.changed` event and the `credential-use`
+ * skill. `createServices` holds the process-wide state (store, pages, approvals, proxies, events);
+ * `createServer` builds one MCP server instance over it (stdio builds one per connection, plus a
+ * short-lived one for the version probe).
+ */
+
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
+import { dirname, join, relative } from "node:path"
+import { fileURLToPath } from "node:url"
+import { McpServer } from "@modelcontextprotocol/server"
+import { memorySkillFiles, SkillsExtension, type SkillCatalog } from "@modelcontextprotocol/server/ext/skills"
+import { Approvals } from "./approvals.js"
+import { loadConfig, type Config } from "./config.js"
+import { EVENTS_EXTENSION, EventHub } from "./events.js"
+import { Pages } from "./page.js"
+import { Proxies } from "./proxy.js"
+import { CredentialStore } from "./store.js"
+import { createTools, type Services } from "./tools.js"
+
+export const NAME = "credential-use"
+export const VERSION = "0.1.0"
+
+export const INSTRUCTIONS = `credential-use keeps passwords, tokens and API keys in a KeePassXC (KDBX) file and lets you use them without seeing them.
+- A task needs a secret the user has not stored: call cred_add. The user fills a form or a page; never ask for a secret in the chat, and never put one in a command, a file or a message.
+- To call an HTTP API with a stored credential: proxy_open {credential}. The user approves it for some minutes and/or requests; then send your requests to the returned http://127.0.0.1 URL (curl, fetch…). Authentication is added by the proxy; do not add your own. Close it with proxy_close when done.
+- cred_list shows names, kinds and hosts only. cred_edit and cred_remove change or delete one (the user confirms).
+- A 403 from a proxy means its approval ran out: call proxy_open again.
+- The event "credentials.changed" fires when a credential is added, updated or removed. For worked examples read the skill credential-use.`
+
+export interface Runtime {
+  readonly services: Services
+  readonly createServer: () => McpServer
+  readonly close: () => Promise<void>
+}
+
+export async function createRuntime(config: Config = loadConfig()): Promise<Runtime> {
+  const store = new CredentialStore(config)
+  const approvals = new Approvals()
+  const proxies = new Proxies(approvals)
+  const pages = new Pages(config.urlAccess)
+  const events = new EventHub()
+  const services: Services = { config, store, pages, approvals, proxies }
+  const tools = createTools(services)
+  const skills = await loadSkills()
+
+  store.onChange((changes) => {
+    for (const change of changes) {
+      events.publish(change)
+      // A proxy keeps the secret it was opened with: a changed or removed credential closes it.
+      if (change.action !== "added") proxies.close(change.name)
+      if (change.action === "removed") approvals.revoke(change.name)
+    }
+  })
+  if (!store.problem()) {
+    // First snapshot, so that changes made in KeePassXC from now on are reported.
+    void store.read(() => null).then(() => store.watchFile(), () => undefined)
+  }
+
+  const createServer = () => {
+    const mcp = new McpServer(
+      { name: NAME, version: VERSION },
+      {
+        capabilities: { tools: {}, extensions: { [EVENTS_EXTENSION]: {} } } as never,
+        instructions: INSTRUCTIONS,
+        requestState: { verify: tools.verify },
+      },
+    )
+    tools.register(mcp)
+    events.attach(mcp.server)
+    skills?.attach(mcp)
+    return mcp
+  }
+
+  return {
+    services,
+    createServer,
+    close: async () => {
+      proxies.closeAll()
+      store.close()
+      await pages.close()
+    },
+  }
+}
+
+/** The skills shipped in the package's `skills/` folder, served through the MCP skills extension. */
+async function loadSkills(): Promise<SkillCatalog | null> {
+  const root = skillsRoot()
+  if (!root) return null
+  const files: Record<string, string> = {}
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir)) {
+      const path = join(dir, name)
+      if (statSync(path).isDirectory()) walk(path)
+      else files[relative(root, path).split("\\").join("/")] = readFileSync(path, "utf8")
+    }
+  }
+  walk(root)
+  try {
+    return await SkillsExtension.load(memorySkillFiles(files), { onWarning: () => undefined })
+  } catch (error) {
+    process.stderr.write(`credential-use: skills not served (${String((error as Error)?.message ?? error)})\n`)
+    return null
+  }
+}
+
+function skillsRoot(): string | null {
+  let dir = dirname(fileURLToPath(import.meta.url))
+  for (let i = 0; i < 4; i++) {
+    const candidate = join(dir, "skills")
+    if (existsSync(join(candidate, NAME, "SKILL.md"))) return candidate
+    dir = dirname(dir)
+  }
+  return null
+}
