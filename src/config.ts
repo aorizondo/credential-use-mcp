@@ -5,6 +5,7 @@
  * | ------------------------------ | ---------------------------------------------- |
  * | CREDUSE_KDBX_PATH              | ~/.config/credential-use/credentials.kdbx      |
  * | CREDUSE_KDBX_PASSWORD          | (one of password / password file / key file)   |
+ * | CREDUSE_KDBX_PASSWORD_ENV      | name of another variable holding the password  |
  * | CREDUSE_KDBX_PASSWORD_FILE     | file holding the password (first line)         |
  * | CREDUSE_KDBX_KEYFILE           | KeePass key file                               |
  * | CREDUSE_KDBX_GROUP             | credential-use (group for new entries)         |
@@ -38,7 +39,10 @@ export interface Config {
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  const password = env.CREDUSE_KDBX_PASSWORD || readFirstLine(env.CREDUSE_KDBX_PASSWORD_FILE)
+  const password =
+    env.CREDUSE_KDBX_PASSWORD ||
+    (env.CREDUSE_KDBX_PASSWORD_ENV ? env[env.CREDUSE_KDBX_PASSWORD_ENV] : undefined) ||
+    readFirstLine(env.CREDUSE_KDBX_PASSWORD_FILE)
   const keyFile = env.CREDUSE_KDBX_KEYFILE ? expandHome(env.CREDUSE_KDBX_KEYFILE) : undefined
   return {
     kdbx: {
@@ -61,7 +65,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 /** Why the store cannot open, or null when it has a key. */
 export function storeProblem(config: Config): string | null {
   if (config.kdbx.password || config.kdbx.keyFile) return null
-  return "No KDBX key: set CREDUSE_KDBX_PASSWORD, CREDUSE_KDBX_PASSWORD_FILE or CREDUSE_KDBX_KEYFILE in the MCP server's environment."
+  return "No KDBX key: set CREDUSE_KDBX_PASSWORD, CREDUSE_KDBX_PASSWORD_ENV, CREDUSE_KDBX_PASSWORD_FILE or CREDUSE_KDBX_KEYFILE in the MCP server's environment (CREDUSE_KDBX_PASSWORD_ENV must name a variable that is set)."
 }
 
 export function expandHome(path: string): string {

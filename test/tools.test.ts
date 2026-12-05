@@ -1,5 +1,5 @@
 /**
- * End to end over stdio: the real server (`bun src/index.ts`) and the official MCP client, in
+ * End to end over stdio: the built server (`node dist/src/index.js`, run `npm run build` first) and the official MCP client, in
  * both protocol eras. Forms are answered by the client's elicitation handler; pages by fetching
  * them like a browser would. The proxy talks to a local fake API that echoes what it received.
  */
@@ -63,8 +63,9 @@ async function connect(options: { era: "modern" | "legacy"; elicitation?: Record
     return { action: "accept" } as never
   })
   const transport = new StdioClientTransport({
-    command: "bun",
-    args: [join(ROOT, "src/index.ts")],
+    // The built server under Node, as npx runs it (and Bun 1.3 sometimes hangs loading zod at startup).
+    command: "node",
+    args: [join(ROOT, "dist/src/index.js")],
     env: { ...(process.env as Record<string, string>), CREDUSE_KDBX_PATH: KDBX, CREDUSE_KDBX_PASSWORD: PASSWORD, ...options.env },
     stderr: process.env.CU_DEBUG ? "inherit" : "ignore",
   })
@@ -212,6 +213,10 @@ try {
   const noKey = await nokey.call("cred_list")
   check("no KDBX key → says which variable to set", noKey.isError === true && /CREDUSE_KDBX_PASSWORD/.test(noKey.content[0]?.text ?? ""), noKey)
   await nokey.client.close()
+  const viaEnv = await connect({ era: "modern", elicitation: { form: {} }, env: { CREDUSE_KDBX_PASSWORD: "", CREDUSE_KDBX_PASSWORD_ENV: "CU_TEST_MASTER", CU_TEST_MASTER: PASSWORD } })
+  const listedViaEnv = await viaEnv.call("cred_list")
+  check("CREDUSE_KDBX_PASSWORD_ENV names the variable with the password", !listedViaEnv.isError, listedViaEnv)
+  await viaEnv.client.close()
 
   console.log("legacy era (2025, initialize)")
   const legacy = await connect({ era: "legacy", elicitation: { form: {} } })

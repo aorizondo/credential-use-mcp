@@ -107,6 +107,7 @@ All settings are environment variables.
 | ---------------------------- | ------------------------------------------- | ---------------------------------------------------------- |
 | `CREDUSE_KDBX_PATH`          | `~/.config/credential-use/credentials.kdbx` | The KDBX file                                              |
 | `CREDUSE_KDBX_PASSWORD`      |                                             | Master password                                            |
+| `CREDUSE_KDBX_PASSWORD_ENV`  |                                             | Name of another variable that holds the master password    |
 | `CREDUSE_KDBX_PASSWORD_FILE` |                                             | File whose first line is the master password               |
 | `CREDUSE_KDBX_KEYFILE`       |                                             | KeePass key file (alone or with a password)                |
 | `CREDUSE_KDBX_GROUP`         | `credential-use`                            | Group where new entries go                                 |
@@ -139,8 +140,9 @@ With the MCP Events extension (protocol 2026-07-28) a client can subscribe to `c
 
 - In **form** mode the secret is visible on screen while you type, and passes through your agent app's memory
   (never the model). Use **url** mode to type it in a hidden field.
-- The KDBX file is written atomically with mode `0600`. Keep its password out of shell history: prefer
-  `CREDUSE_KDBX_PASSWORD_FILE`.
+- The KDBX file is written atomically with mode `0600`. Keep its password out of config files and shell
+  history: prefer `CREDUSE_KDBX_PASSWORD_FILE`, or `CREDUSE_KDBX_PASSWORD_ENV` naming a variable your agent app
+  already has (local MCP servers inherit its environment).
 - Anything that can reach `127.0.0.1` on your machine can use an open proxy while its approval lasts. Keep
   approvals short on shared machines.
 - Responses from the proxied API reach the agent as they are (except the secret itself, scrubbed).

@@ -43,7 +43,7 @@
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x dist/src/index.js",
     "typecheck": "tsc --noEmit -p .",
-    "test": "bun test/tools.test.ts && npm run build && node test/stdio.test.mjs",
+    "test": "npm run build && bun test/tools.test.ts && node test/stdio.test.mjs",
     "prepublishOnly": "npm run typecheck && npm test"
   },
   "dependencies": {
