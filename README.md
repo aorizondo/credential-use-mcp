@@ -1,11 +1,14 @@
 # credential-use-mcp
 
-An [MCP](https://modelcontextprotocol.io) server that lets an AI agent **use** passwords, tokens and API keys
-**without seeing them**.
+An [MCP](https://modelcontextprotocol.io) server that lets an AI agent manage and **use** passwords, tokens and
+API keys, **with your approval at every step** and, whenever possible, **without seeing them**.
 
 - Credentials live in a **KeePassXC / KeePass (KDBX) file** you can open and edit yourself.
 - When a task needs a secret, the agent asks for it with `cred_add`: **you** type it in a form or a web page,
   and it goes straight to the file. The agent only learns the name, kind, host and username.
+- The agent can run the whole CRUD itself: what it proposes (even a secret it already has, such as a password
+  it generated) comes **prefilled** in the form, and you check or edit it before submitting. Reading a secret
+  (`cred_reveal`) needs your approval each time.
 - To call an API, the agent opens a **local proxy** (`proxy_open`). You approve it for some minutes and/or a
   number of requests; the agent sends requests to `http://127.0.0.1:<port>` and the proxy adds the
   authentication. The secret never enters the conversation.
@@ -53,9 +56,10 @@ Then ask the agent something like *"store my GitHub token and list my repos"*.
 | Tool          | What it does                                                                                     |
 | ------------- | ------------------------------------------------------------------------------------------------ |
 | `cred_list`   | Names, kinds, hosts and usernames of the stored credentials. Never a secret.                     |
-| `cred_add`    | Asks you for a new credential (the agent can suggest name, kind, URL, username, header).         |
-| `cred_edit`   | Asks you to change one, in a form prefilled with its public fields. An empty secret keeps it.    |
+| `cred_add`    | A new credential, in a form prefilled with what the agent proposes (name, kind, URL, username, header, notes, and the secret only if it already has it). Without a proposed secret you type it. |
+| `cred_edit`   | Changes one: the form shows its public fields plus the agent's proposed changes. An empty secret keeps it. |
 | `cred_remove` | Deletes one after you confirm.                                                                    |
+| `cred_reveal` | Gives the agent a secret's value, after you approve that one read (you see its reason).          |
 | `proxy_open`  | Opens a local proxy to an HTTP credential's service, after your approval.                        |
 | `proxy_list`  | Open proxies and approvals still valid.                                                           |
 | `proxy_close` | Closes a proxy and ends its approval.                                                            |
@@ -78,11 +82,16 @@ Credential kinds and what the proxy sends:
 | `url`  | A link to a page served by this server, with a real password field | Hidden              |
 
 `CREDUSE_SECRET_INPUT` picks the one you prefer. If your client cannot show it (or the page cannot be served),
-the other one is used. Pages live on `127.0.0.1`, use a random single-use link that expires in ten minutes, and
+the other one is used. Pages live on `127.0.0.1`, use a random single-use link that expires in thirty minutes, and
 the answer goes straight to this process. For an agent on another machine, `CREDUSE_URL_ACCESS=opentunnel`
 (or `both`) also publishes the page on an [OpenTunnel](https://opentunnel.xyz) route.
 
 ## Approvals
+
+Nothing is stored, changed, deleted or revealed until you submit the form or page. When the agent proposes a
+secret, it is shown in clear (the agent already knows it) so you can check it; a secret you type stays hidden on
+the page and is never shown to the agent. The answer tells the agent whether you kept its proposed secret, never
+the value you typed instead.
 
 `proxy_open` asks you, every time there is no valid approval for that credential:
 

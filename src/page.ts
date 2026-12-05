@@ -3,7 +3,7 @@
  * field) and the answer goes straight to this process, never through the MCP client or the model.
  *
  * - A loopback HTTP listener (127.0.0.1, random port) serves `/p/<token>`; a token is random,
- *   single use and expires after ten minutes.
+ *   single use and expires after thirty minutes.
  * - With CREDUSE_URL_ACCESS=opentunnel|both the same listener is also published on an
  *   OpenTunnel route (https://<route>.<device hostname>), for a session on another machine.
  *   The tunnel is opened on first use; if it is not available, only loopback is offered (or
@@ -15,7 +15,7 @@ import { createServer, type IncomingMessage, type Server } from "node:http"
 import type { UrlAccess } from "./config.js"
 import { donePage, pageValues, renderPage, validate, type Field } from "./fields.js"
 
-const TTL_MS = 10 * 60_000
+const TTL_MS = 30 * 60_000
 const MAX_BODY = 64 * 1024
 
 interface Page {

@@ -1,12 +1,14 @@
 ---
 name: credential-use
-description: Use passwords, tokens and API keys without seeing them. Store a secret the user gives through a form (cred_add), then call the service through an approved local proxy (proxy_open). Use whenever a task needs authentication to an HTTP API.
+description: Manage and use passwords, tokens and API keys with the user's approval. Store a secret the user types in a form (cred_add) or one you propose for them to check, call services through an approved local proxy (proxy_open), and read a value only when approved (cred_reveal). Use whenever a task needs authentication or a stored secret.
 ---
 
-# Using credentials without seeing them
+# Managing and using credentials
 
-The secret never enters the conversation: the user types it in a form or a page that goes
-straight to a KeePassXC (KDBX) file, and requests carry it through a local proxy.
+You run the whole CRUD yourself; the user approves each step in a form or a page, prefilled
+with what you propose, and can edit it before submitting. Secrets live in a KeePassXC (KDBX)
+file. Prefer the ways that keep a secret out of the conversation: the user types it, and
+requests carry it through a local proxy.
 
 ## The user must give you a secret
 
@@ -15,6 +17,18 @@ straight to a KeePassXC (KDBX) file, and requests carry it through a local proxy
    The user sees a form (or a link to a page), fills the secret and confirms.
 3. You get `{ name, kind, host, username }`. Never ask for the secret in the chat, and never
    echo, log or write a secret you come across.
+
+## You already have the secret
+
+You generated a password, or the user handed you a token: propose everything, secret included.
+
+```json
+{ "name": "staging-db", "kind": "database", "url": "postgres://db.internal:5432", "username": "app", "secret": "<the value>" }
+```
+
+The user sees your values (the secret too, so they can check it), edits what they want and
+submits. The answer says whether the stored secret is the one you proposed. The same goes for
+`cred_edit` with `newName`, `kind`, `url`, `username`, `header`, `notes` or `secret`.
 
 Pick the kind:
 
@@ -42,10 +56,14 @@ The credential needs an `http(s)` URL for a proxy: its origin is the only place 
    the proxy means it ran out: call `proxy_open` again.
 4. `proxy_close { "credential": "github" }` when done (it also ends the approval).
 
-## Change or delete
+## Change, read or delete
 
-- `cred_edit { "name": "github" }`: the user changes fields in a prefilled form; an empty secret
-  keeps the current one. Proxies of that credential close and must be reopened.
+- `cred_edit { "name": "github", "url": "https://api.github.com/v4" }`: the form shows the stored
+  public fields with your proposed changes; an empty secret keeps the current one. Proxies of
+  that credential close and must be reopened.
+- `cred_reveal { "name": "github", "reason": "the gh CLI needs GH_TOKEN" }`: the user approves
+  this one read and you get the value. Use it only when a proxy cannot do the job, pass it
+  straight to where it is needed, and never repeat it in a message or a file.
 - `cred_remove { "name": "github" }`: the user confirms first.
 
 ## Events

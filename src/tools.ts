@@ -1,6 +1,10 @@
 /**
- * The tools. Credentials: cred_list, cred_add, cred_edit, cred_remove. Proxies: proxy_open,
- * proxy_list, proxy_close.
+ * The tools. Credentials: cred_list, cred_add, cred_edit, cred_remove, cred_reveal. Proxies:
+ * proxy_open, proxy_list, proxy_close.
+ *
+ * The agent can do the whole CRUD itself, always through the user: what it proposes (even a
+ * secret it already has) comes prefilled in the form, and nothing is stored, changed, deleted or
+ * revealed until the user submits it.
  *
  * Every question to the user is an elicitation (protocol 2026-07-28 `input_required`; the SDK's
  * legacy shim turns it into `elicitation/create` requests for 2025-era clients):
@@ -62,7 +66,8 @@ export const KINDS = [
 const KIND_VALUES: readonly string[] = KINDS.map((kind) => kind.value)
 
 export function createTools(services: Services) {
-  const codec = createRequestStateCodec<FlowState>({ key: randomBytes(32), ttlSeconds: 600 })
+  // 30 minutes: the user may take a while to answer a form (an expired flow loses the answer).
+  const codec = createRequestStateCodec<FlowState>({ key: randomBytes(32), ttlSeconds: 1800 })
   return {
     verify: codec.verify,
     register: (mcp: McpServer) => registerTools(mcp, services, codec.mint),
@@ -93,17 +98,21 @@ function registerTools(mcp: McpServer, services: Services, mint: Mint): void {
   mcp.registerTool(
     "cred_add",
     {
-      title: "Add a credential (asks the user)",
+      title: "Add a credential (the user confirms)",
       description:
-        "Ask the user, with a form or a page, for a new password, token or API key and store it. Use it whenever a task " +
-        "needs a secret the user has not stored: never ask for a secret in the chat. You get public metadata only; " +
-        "then use the credential through proxy_open.",
+        "Store a new password, token or API key. Everything you pass comes prefilled in a form or page the user checks, " +
+        "edits and submits; nothing is stored until then. Without `secret` the user types it, so you never see it: " +
+        "do that whenever a task needs a secret the user has not stored, and never ask for one in the chat. Pass " +
+        "`secret` only when you already have it (you generated it, or the user gave it to you). You get public " +
+        "metadata back; then use the credential through proxy_open.",
       inputSchema: z.object({
-        name: z.string().optional().describe("Suggested name (e.g. github, stripe-prod). Asked if omitted."),
-        kind: z.enum(KIND_VALUES as [string, ...string[]]).optional().describe("Suggested kind (the user can change it)"),
-        username: z.string().optional().describe("Suggested username"),
+        name: z.string().optional().describe("Proposed name (e.g. github, stripe-prod). Asked if omitted."),
+        kind: z.enum(KIND_VALUES as [string, ...string[]]).optional().describe("Proposed kind"),
+        secret: z.string().optional().describe("Proposed secret, only if you already have it; shown to the user to check"),
+        username: z.string().optional().describe("Proposed username"),
         url: z.string().optional().describe("Where it is used, e.g. https://api.github.com (needed for proxies)"),
         header: z.string().optional().describe("Header name for an API key, e.g. x-api-key"),
+        notes: z.string().optional().describe("Proposed notes"),
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
@@ -113,25 +122,52 @@ function registerTools(mcp: McpServer, services: Services, mint: Mint): void {
   mcp.registerTool(
     "cred_edit",
     {
-      title: "Edit a credential (asks the user)",
+      title: "Edit a credential (the user confirms)",
       description:
-        "Ask the user to change a stored credential (rename, new secret, URL, username…) in a form prefilled with its " +
-        "public fields. The secret is never shown to you.",
-      inputSchema: z.object({ name: z.string().describe("Credential name, as in cred_list") }),
+        "Change a stored credential. The form comes prefilled with its public fields plus the changes you propose " +
+        "(rename, kind, URL, username, header, notes, and a new secret only if you already have it); the user checks, " +
+        "edits and submits. Propose nothing to let the user make the changes. The stored secret is never shown to you.",
+      inputSchema: z.object({
+        name: z.string().describe("Credential name, as in cred_list"),
+        newName: z.string().optional().describe("Proposed new name"),
+        kind: z.enum(KIND_VALUES as [string, ...string[]]).optional().describe("Proposed kind"),
+        secret: z.string().optional().describe("Proposed new secret, only if you already have it; shown to the user to check"),
+        username: z.string().optional().describe("Proposed username"),
+        url: z.string().optional().describe("Proposed URL"),
+        header: z.string().optional().describe("Proposed header name (API keys)"),
+        notes: z.string().optional().describe("Proposed notes"),
+      }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    async (args, ctx) => guard(services, () => editCredential(services, args.name, state(ctx, "cred_edit"), ctx, asker(ctx))),
+    async (args, ctx) => guard(services, () => editCredential(services, args, state(ctx, "cred_edit"), ctx, asker(ctx))),
   )
 
   mcp.registerTool(
     "cred_remove",
     {
-      title: "Delete a credential (asks the user)",
+      title: "Delete a credential (the user confirms)",
       description: "Delete a stored credential after the user confirms it.",
       inputSchema: z.object({ name: z.string().describe("Credential name, as in cred_list") }),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     },
     async (args, ctx) => guard(services, () => removeCredential(services, args.name, state(ctx, "cred_remove"), ctx, asker(ctx))),
+  )
+
+  mcp.registerTool(
+    "cred_reveal",
+    {
+      title: "Read a credential's secret (the user approves each time)",
+      description:
+        "Get a stored secret's value, after the user approves this one read (they see your reason). Use it only when the " +
+        "secret itself is needed (a CLI flag, a config file) and proxy_open cannot do the job; for HTTP APIs use " +
+        "proxy_open. Do not repeat the value in your messages or write it anywhere it is not needed.",
+      inputSchema: z.object({
+        name: z.string().describe("Credential name, as in cred_list"),
+        reason: z.string().describe("What you need it for, shown to the user"),
+      }),
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async (args, ctx) => guard(services, () => revealCredential(services, args, state(ctx, "cred_reveal"), ctx, asker(ctx))),
   )
 
   mcp.registerTool(
@@ -194,22 +230,20 @@ async function listCredentials(services: Services): Promise<CallToolResult> {
   return ok(lines.length > 0 ? lines.join("\n") : "No credentials stored.", { credentials })
 }
 
-async function addCredential(
-  services: Services,
-  args: { name?: string; kind?: string; username?: string; url?: string; header?: string },
-  state: FlowState | undefined,
-  ctx: Ctx,
-  ask: Asker,
-): Promise<ToolResult> {
+type EntryProposal = { name?: string; kind?: string; secret?: string; username?: string; url?: string; header?: string; notes?: string }
+
+async function addCredential(services: Services, args: EntryProposal, state: FlowState | undefined, ctx: Ctx, ask: Asker): Promise<ToolResult> {
   const min = services.store.minSecretLength
+  const proposed = text(args.secret)
   if (!state) {
     const name = text(args.name)
     if (name && (await services.store.read((kdbx) => kdbx.get(name))))
       return failure(`A credential named "${name}" already exists: use cred_edit to change it.`)
-    const fields = entryFields({ min, askName: !name, values: { ...args, kind: args.kind ?? "http-bearer" } })
-    return ask({ tool: "cred_add", name, kind: args.kind }, newTitle(name), newMessage(name), fields)
+    const fields = entryFields({ min, askName: !name, secret: proposed, values: { ...args, kind: args.kind ?? "http-bearer" } })
+    return ask({ tool: "cred_add", name, kind: args.kind }, newTitle(name), newMessage(name, !!proposed), fields)
   }
-  const fields = entryFields({ min, askName: !state.name, values: {} })
+  // Rebuilt from the arguments (they come again with every round): a proposed secret stays prefilled.
+  const fields = entryFields({ min, askName: !state.name, secret: proposed, values: {} })
   const read = readAnswer(services, state, ctx)
   if (read.kind !== "values") return read.kind === "stopped" ? read.result : askAgain(ask, state, fields, read.values, "The page was not submitted yet.")
   const values = read.values
@@ -224,17 +258,43 @@ async function addCredential(
   })
   if (!saved) return askAgain(ask, state, fields, values, `A credential named "${name}" already exists; choose another name.`)
   const stored = await services.store.read((kdbx) => kdbx.get(name))
-  return ok(`Credential "${name}" stored. The secret was not shown to you.`, { ok: true, action: "added", credential: stored ? publicMeta(stored) : { name } })
+  return ok(`Credential "${name}" stored. ${secretOutcome(proposed, record.password, "The secret was not shown to you.")}`, {
+    ok: true,
+    action: "added",
+    credential: stored ? publicMeta(stored) : { name },
+  })
 }
 
-async function editCredential(services: Services, nameArg: string, state: FlowState | undefined, ctx: Ctx, ask: Asker): Promise<ToolResult> {
-  const name = state?.name ?? text(nameArg)
+async function editCredential(
+  services: Services,
+  args: EntryProposal & { name: string; newName?: string },
+  state: FlowState | undefined,
+  ctx: Ctx,
+  ask: Asker,
+): Promise<ToolResult> {
+  const name = state?.name ?? text(args.name)
   if (!name) return failure("name is required.")
   const current = await services.store.read((kdbx) => kdbx.get(name))
   if (!current) return failure(`No credential named "${name}".`)
   const min = services.store.minSecretLength
-  const fields = entryFields({ min, askName: true, secretOptional: true, values: valuesOf(current) })
-  if (!state) return ask({ tool: "cred_edit", name }, `Edit credential "${name}"`, "Change what you need. Leave the secret empty to keep it; the agent never sees it.", fields)
+  const proposed = text(args.secret)
+  const proposal: Record<string, unknown> = Object.fromEntries(
+    Object.entries({ name: args.newName, kind: args.kind, username: args.username, url: args.url, header: args.header, notes: args.notes }).filter(
+      ([, value]) => value !== undefined,
+    ),
+  )
+  const shown = valuesOf(current)
+  const changes = Object.keys(proposal).filter((key) => (text(proposal[key]) ?? "") !== (text(shown[key]) ?? ""))
+  if (proposed) changes.push("secret")
+  const fields = entryFields({ min, askName: true, secretOptional: true, secret: proposed, values: { ...shown, ...proposal } })
+  if (!state) {
+    const message =
+      changes.length > 0
+        ? `The agent proposes changing: ${changes.join(", ")}. Check or edit the values, then submit to save.` +
+          (proposed ? " The proposed secret is shown so you can check it." : "")
+        : "Change what you need. Leave the secret empty to keep it; the agent never sees it."
+    return ask({ tool: "cred_edit", name }, `Edit credential "${name}"`, message, fields)
+  }
   const read = readAnswer(services, state, ctx)
   if (read.kind !== "values") return read.kind === "stopped" ? read.result : askAgain(ask, state, fields, read.values, "The page was not submitted yet.")
   const values = read.values
@@ -265,11 +325,18 @@ async function editCredential(services: Services, nameArg: string, state: FlowSt
   if (!saved) return askAgain(ask, state, fields, values, `A credential named "${newName}" already exists; choose another name.`)
   const stored = await services.store.read((kdbx) => kdbx.get(newName))
   const renamed = newName !== name ? ` (renamed from "${name}")` : ""
-  return ok(`Credential "${newName}" updated${renamed}.${secret ? " The new secret was not shown to you." : ""}`, {
+  const secretNote = secret ? ` ${secretOutcome(proposed, secret, "The new secret was not shown to you.")}` : proposed ? " The user kept the old secret instead of the one you proposed." : ""
+  return ok(`Credential "${newName}" updated${renamed}.${secretNote}`, {
     ok: true,
     action: "updated",
     credential: stored ? publicMeta(stored) : { name: newName },
   })
+}
+
+/** What to tell the agent about the stored secret (whether its proposal was kept; never the value). */
+function secretOutcome(proposed: string | undefined, stored: string, unseen: string): string {
+  if (!proposed) return unseen
+  return stored === proposed ? "The secret is the one you proposed." : "The user replaced the secret you proposed (the new one was not shown to you)."
 }
 
 async function removeCredential(services: Services, nameArg: string, state: FlowState | undefined, ctx: Ctx, ask: Asker): Promise<ToolResult> {
@@ -293,6 +360,45 @@ async function removeCredential(services: Services, nameArg: string, state: Flow
   services.proxies.close(name)
   services.approvals.revoke(name)
   return removed ? ok(`Credential "${name}" deleted.`, { ok: true, action: "removed", name }) : failure(`No credential named "${name}".`)
+}
+
+async function revealCredential(
+  services: Services,
+  args: { name: string; reason: string },
+  state: FlowState | undefined,
+  ctx: Ctx,
+  ask: Asker,
+): Promise<ToolResult> {
+  const name = state?.name ?? text(args.name)
+  if (!name) return failure("name is required.")
+  const reason = text(args.reason)
+  if (!reason) return failure("reason is required: tell the user what you need the secret for.")
+  const current = await services.store.read((kdbx) => kdbx.get(name))
+  if (!current) return failure(`No credential named "${name}".`)
+  const meta = publicMeta(current)
+  const fields: Field[] = [{ key: "confirm", label: `Give the secret of "${name}" to the agent`, type: "boolean", required: true, default: false }]
+  if (!state)
+    return ask(
+      { tool: "cred_reveal", name },
+      `Reveal "${name}" to the agent`,
+      `The agent asks for the secret of "${name}" (${meta.kind}${meta.host ? `, ${meta.host}` : ""}). Its reason: ${reason}\n` +
+        "It will see the value and can use it as it likes. Approve only this once?",
+      fields,
+    )
+  const read = readAnswer(services, state, ctx)
+  if (read.kind !== "values") return read.kind === "stopped" ? read.result : askAgain(ask, state, fields, read.values, "The page was not submitted yet.")
+  if (read.values.confirm !== true) return ok(`The user did not approve revealing "${name}".`, { ok: false, denied: true })
+  // Read again: the entry may have changed while the user was deciding.
+  const record = await services.store.read((kdbx) => kdbx.get(name))
+  if (!record) return failure(`No credential named "${name}".`)
+  const secretFields = Object.fromEntries(record.protectedFields.filter((key) => record.fields[key]).map((key) => [key, record.fields[key]!]))
+  const extra = Object.keys(secretFields).length > 0 ? ` Protected fields: ${Object.keys(secretFields).join(", ")} (in structuredContent).` : ""
+  return ok(`Secret of "${name}" (approved for this use only): ${record.password}${extra}`, {
+    ok: true,
+    credential: publicMeta(record),
+    secret: record.password,
+    ...(Object.keys(secretFields).length > 0 ? { secretFields } : {}),
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -420,7 +526,7 @@ function elicitationSupport(mcp: McpServer, ctx: Ctx): { form: boolean; url: boo
 // Helpers
 // ---------------------------------------------------------------------------
 
-function entryFields(input: { min: number; askName: boolean; secretOptional?: boolean; values: Record<string, unknown> }): Field[] {
+function entryFields(input: { min: number; askName: boolean; secretOptional?: boolean; secret?: string; values: Record<string, unknown> }): Field[] {
   const value = (key: string) => text(input.values[key])
   return [
     ...(input.askName ? [{ key: "name", label: "Name", type: "text", required: true, default: value("name"), help: "How you and the agent refer to it (github, prod-db…)" } as Field] : []),
@@ -431,7 +537,12 @@ function entryFields(input: { min: number; askName: boolean; secretOptional?: bo
       type: "secret",
       required: !input.secretOptional,
       minLength: input.min,
-      help: input.secretOptional ? `Leave it empty to keep the current one (at least ${input.min} characters).` : `Password, token or API key, at least ${input.min} characters.`,
+      ...(input.secret ? { default: input.secret, reveal: true } : {}),
+      help: input.secret
+        ? `Proposed by the agent (it knows this value): check it, or replace it (at least ${input.min} characters).`
+        : input.secretOptional
+          ? `Leave it empty to keep the current one (at least ${input.min} characters).`
+          : `Password, token or API key, at least ${input.min} characters.`,
     },
     { key: "url", label: "URL", type: "text", default: value("url"), help: "Where it is used, e.g. https://api.example.com (needed for proxies)" },
     { key: "username", label: "Username", type: "text", default: value("username"), help: "Optional" },
@@ -469,8 +580,11 @@ function newTitle(name: string | undefined): string {
   return name ? `New credential "${name}"` : "New credential"
 }
 
-function newMessage(name: string | undefined): string {
-  return `${name ? `New credential "${name}".` : "New credential."} The secret goes straight to your KDBX file: the agent only gets its name, kind, host and username.`
+function newMessage(name: string | undefined, proposedSecret: boolean): string {
+  const what = name ? `New credential "${name}".` : "New credential."
+  return proposedSecret
+    ? `${what} The agent filled in these values, secret included: check or edit them, then submit to store it.`
+    : `${what} The secret goes straight to your KDBX file: the agent only gets its name, kind, host and username.`
 }
 
 function clean(state: { tool: string; name?: string; kind?: string }): Omit<FlowState, "mode"> {

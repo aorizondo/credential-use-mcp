@@ -38,7 +38,7 @@ try {
     const tools = (await client.listTools()).tools.length
     const added = await client.callTool({ name: "cred_add", arguments: { name: `n-${era}` } })
     const listed = await client.callTool({ name: "cred_list", arguments: {} })
-    check(`${era}: 7 tools, cred_add, cred_list`, tools === 7 && !added.isError && JSON.stringify(listed).includes(`n-${era}`), { tools, added })
+    check(`${era}: 8 tools, cred_add, cred_list`, tools === 8 && !added.isError && JSON.stringify(listed).includes(`n-${era}`), { tools, added })
     await client.close()
   }
 } catch (error) {

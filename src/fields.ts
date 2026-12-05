@@ -11,6 +11,8 @@ export interface Field {
   readonly help?: string
   readonly required?: boolean
   readonly default?: string | number | boolean
+  /** A secret the agent proposed (so it knows it already): shown in clear for the user to check. */
+  readonly reveal?: boolean
   readonly minLength?: number
   readonly minimum?: number
   readonly options?: ReadonlyArray<{ readonly value: string; readonly label: string }>
@@ -50,7 +52,10 @@ export function validate(fields: readonly Field[], values: Record<string, unknow
   return null
 }
 
-/** An HTML page for the fields. Values are escaped; secrets are never put back in the page. */
+/**
+ * An HTML page for the fields. Values are escaped. A secret the user typed is never put back in the
+ * page; one the agent proposed (`reveal`) is shown in clear so the user can check it.
+ */
 export function renderPage(input: {
   readonly title: string
   readonly message: string
@@ -88,7 +93,7 @@ function fieldHtml(field: Field, current: unknown): string {
   const id = `f-${field.key}`
   const help = field.help ? `<small>${escape(field.help)}</small>` : ""
   const label = `<label for="${id}">${escape(field.label)}${field.required ? " *" : ""}${help}</label>`
-  const value = field.type === "secret" ? "" : String(current ?? field.default ?? "")
+  const value = field.type === "secret" ? (field.reveal ? String(field.default ?? "") : "") : String(current ?? field.default ?? "")
   const required = field.required ? " required" : ""
   if (field.type === "choice") {
     const options = (field.options ?? [])
@@ -99,7 +104,7 @@ function fieldHtml(field: Field, current: unknown): string {
   if (field.type === "boolean")
     return `${label}<input id="${id}" type="checkbox" name="${field.key}" value="true"${current === true || (current === undefined && field.default === true) ? " checked" : ""}>`
   if (field.type === "textarea") return `${label}<textarea id="${id}" name="${field.key}" rows="3">${escape(value)}</textarea>`
-  const type = field.type === "secret" ? "password" : field.type === "number" ? "number" : "text"
+  const type = field.type === "secret" && !field.reveal ? "password" : field.type === "number" ? "number" : "text"
   const extra = `${field.minLength ? ` minlength="${field.minLength}"` : ""}${field.minimum !== undefined ? ` min="${field.minimum}"` : ""}`
   return `${label}<input id="${id}" type="${type}" name="${field.key}" value="${escape(value)}"${required}${extra}${field.type === "secret" ? ' autocomplete="new-password"' : ""}>`
 }

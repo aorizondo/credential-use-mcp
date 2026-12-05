@@ -43,6 +43,7 @@ type Asked = { mode?: string; message: string; url?: string; requestedSchema?: {
 async function connect(options: { era: "modern" | "legacy"; elicitation?: Record<string, object>; env?: Record<string, string> }) {
   const answers: Answer[] = []
   const pageValues: Array<Record<string, string>> = []
+  const pagesSeen: string[] = []
   const asked: Asked[] = []
   const notes: Array<{ method: string; params: any }> = []
   const client = new Client(
@@ -58,6 +59,7 @@ async function connect(options: { era: "modern" | "legacy"; elicitation?: Record
     asked.push(params)
     const answer = answers.shift() ?? { action: "cancel" }
     if (answer !== "page") return answer as never
+    pagesSeen.push(await (await fetch(params.url!)).text())
     const body = new URLSearchParams(pageValues.shift() ?? {}).toString()
     await fetch(params.url!, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body })
     return { action: "accept" } as never
@@ -72,7 +74,7 @@ async function connect(options: { era: "modern" | "legacy"; elicitation?: Record
   await client.connect(transport)
   const call = async (name: string, args: Record<string, unknown> = {}) =>
     (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: Array<{ text: string }>; structuredContent?: any }
-  return { client, answers, pageValues, asked, notes, call }
+  return { client, answers, pageValues, pagesSeen, asked, notes, call }
 }
 
 const read = () => openKdbxStore({ path: KDBX, password: PASSWORD })
@@ -100,7 +102,7 @@ try {
   const info = modern.client.getServerVersion()
   check("server name and instructions", info?.name === "credential-use" && /proxy_open/.test(modern.client.getInstructions() ?? ""), info)
   const tools = (await modern.client.listTools()).tools.map((tool) => tool.name).sort()
-  check("seven tools", tools.join() === "cred_add,cred_edit,cred_list,cred_remove,proxy_close,proxy_list,proxy_open", tools)
+  check("eight tools", tools.join() === "cred_add,cred_edit,cred_list,cred_remove,cred_reveal,proxy_close,proxy_list,proxy_open", tools)
   const skills = await new SkillsClient(modern.client).list()
   check("serves the credential-use skill", JSON.stringify(skills).includes("credential-use"), skills)
   check("cred_list on a new file", (await modern.call("cred_list")).content[0]?.text === "No credentials stored.")
@@ -173,6 +175,39 @@ try {
   check("cred_remove confirmed deletes it", (await read()).get("external") === undefined)
   modern.answers.push({ action: "cancel" })
   check("cancelling is not an error", (await modern.call("cred_add", { name: "x" })).structuredContent?.cancelled === true)
+
+  // The agent proposes everything, secret included; the user checks and submits.
+  const PROPOSED = "agent-made-pass-42"
+  modern.answers.push({ action: "accept", content: { name: "gen", kind: "generic", secret: PROPOSED, url: API, notes: "made by the agent" } })
+  const proposedAdd = await modern.call("cred_add", { name: "gen", kind: "generic", secret: PROPOSED, url: API, notes: "made by the agent" })
+  const proposedForm = modern.asked.at(-1)
+  check("proposed secret comes prefilled in the form", proposedForm?.requestedSchema?.properties.secret?.default === PROPOSED, proposedForm)
+  check("…with the other proposals and a message saying so", proposedForm?.requestedSchema?.properties.notes?.default === "made by the agent" && /agent filled in/.test(proposedForm?.message ?? ""), proposedForm?.message)
+  check("…stored, and the answer says it is the proposed one", (await read()).get("gen")?.password === PROPOSED && /the one you proposed/.test(proposedAdd.content[0]?.text ?? ""), proposedAdd)
+  const TYPED = "user-typed-pass-99"
+  modern.answers.push({ action: "accept", content: { name: "gen2", kind: "generic", secret: TYPED } })
+  const replaced = await modern.call("cred_add", { name: "gen2", secret: "agent-made-pass-43" })
+  check("the user can replace the proposed secret", (await read()).get("gen2")?.password === TYPED && /replaced the secret you proposed/.test(replaced.content[0]?.text ?? ""), replaced)
+  check("…and the agent does not get the typed one", !JSON.stringify(replaced).includes(TYPED))
+  modern.answers.push({ action: "accept", content: { name: "gen", kind: "generic", secret: "agent-new-pass-77", url: `${API}/v2`, notes: "made by the agent" } })
+  const proposedEdit = await modern.call("cred_edit", { name: "gen", url: `${API}/v2`, secret: "agent-new-pass-77" })
+  const editForm = modern.asked.at(-1)
+  check("cred_edit: the form lists the proposed changes", /proposes changing: url, secret/.test(editForm?.message ?? ""), editForm?.message)
+  check("…prefilled with them", editForm?.requestedSchema?.properties.url?.default === `${API}/v2` && editForm?.requestedSchema?.properties.secret?.default === "agent-new-pass-77", editForm)
+  check("…and saved", !proposedEdit.isError && (await read()).get("gen")?.password === "agent-new-pass-77" && (await read()).get("gen")?.url === `${API}/v2`, proposedEdit)
+
+  // Reveal: one approval per read, with the agent's reason.
+  modern.answers.push({ action: "accept", content: { confirm: false } })
+  const notRevealed = await modern.call("cred_reveal", { name: "gen", reason: "the CLI needs it" })
+  check("cred_reveal shows the reason and can be refused", /the CLI needs it/.test(modern.asked.at(-1)?.message ?? "") && notRevealed.structuredContent?.denied === true && !JSON.stringify(notRevealed).includes("agent-new-pass-77"), notRevealed)
+  modern.answers.push({ action: "accept", content: { confirm: true } })
+  const revealed = await modern.call("cred_reveal", { name: "gen", reason: "the CLI needs it" })
+  check("approved: the agent gets the value", revealed.structuredContent?.secret === "agent-new-pass-77", revealed)
+  const before = modern.asked.length
+  modern.answers.push({ action: "decline" })
+  await modern.call("cred_reveal", { name: "gen", reason: "again" })
+  check("…and the next read asks again", modern.asked.length === before + 1)
+  check("cred_reveal needs a reason", (await modern.call("cred_reveal", { name: "gen", reason: " " })).isError === true)
   controller.abort()
   await modern.client.close()
 
@@ -190,6 +225,12 @@ try {
   web.pageValues.push({ kind: "generic", secret: "late-secret-1234" })
   const late = await web.call("cred_add", { name: "late" })
   check("confirming before submitting the page shows the same link again", web.asked.at(-1)?.url === web.asked.at(-2)?.url && !late.isError, web.asked.slice(-2))
+  web.answers.push("page")
+  web.pageValues.push({ kind: "generic", secret: "page-proposed-555" })
+  await web.call("cred_add", { name: "prop-page", secret: "page-proposed-555" })
+  const proposedPage = web.pagesSeen.at(-1) ?? ""
+  check("page: a proposed secret is shown in clear to check it", /type="text" name="secret" value="page-proposed-555"/.test(proposedPage), proposedPage.slice(0, 300))
+  check("page: a secret to type is a password field", /type="password" name="secret" value=""/.test(web.pagesSeen[0] ?? ""))
   const html = await (await fetch(web.asked.at(-1)!.url!.replace(/\/p\/.*/, "/p/" + "x".repeat(30)))).text()
   check("an unknown token gets no form", !html.includes("<form"))
   await web.client.close()
