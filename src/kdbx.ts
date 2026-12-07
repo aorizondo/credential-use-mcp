@@ -6,6 +6,8 @@
  */
 
 import { argon2d, argon2id } from "hash-wasm"
+// Before kdbxweb: it reads the XML globals this module installs (see xml.ts).
+import "./xml.js"
 import * as kdbxwebModule from "kdbxweb"
 
 // kdbxweb is CommonJS: Bun exposes its exports on the namespace, Node only on `default`.

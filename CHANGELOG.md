@@ -5,6 +5,17 @@ All notable changes to `credential-use-mcp`. Format based on
 
 ## [Unreleased]
 
+## [0.2.2] — 2026-12-07
+
+Dependency security fix for installs from npm.
+
+### Security
+
+- 0.2.1's override did not reach installs from npm; the patched xmldom is now a direct dependency and is injected for kdbxweb.
+  kdbxweb 2.1.1 pins `@xmldom/xmldom` `^0.7.4`, so a consumer's `npx credential-use-mcp` kept the vulnerable 0.7.x. `src/xml.ts` now
+  installs the direct 0.8 parser as `globalThis.DOMParser` and `globalThis.XMLSerializer` when the runtime has none, which is the
+  path kdbxweb reads first. Node and Bun define neither, so both use it; a native parser is never replaced.
+
 ## [0.2.1] — 2026-12-07
 
 Dependency security fix.

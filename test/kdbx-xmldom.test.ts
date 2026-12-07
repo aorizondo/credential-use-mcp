@@ -10,6 +10,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { openKdbxStore, type KdbxEntryRecord } from "../src/kdbx.js"
+import { installed } from "../src/xml.js"
 
 let passed = 0
 let failed = 0
@@ -51,6 +52,9 @@ const work = mkdtempSync(join(tmpdir(), "creduse-xmldom-"))
 const PASSWORD = "xmldom-test-pass"
 
 try {
+  console.log("XML globals under Bun (Bun has no DOMParser of its own)")
+  check("the injected 0.8 DOMParser and XMLSerializer are installed", installed.DOMParser && installed.XMLSerializer, installed)
+
   console.log("round trip (special characters)")
   const path = join(work, "roundtrip.kdbx")
   const first = await openKdbxStore({ path, password: PASSWORD, createIfMissing: true, dbName: "credentials", group: "credential-use" })

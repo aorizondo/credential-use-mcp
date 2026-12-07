@@ -19,7 +19,7 @@ import { CredentialStore } from "./store.js"
 import { createTools, type Services } from "./tools.js"
 
 export const NAME = "credential-use"
-export const VERSION = "0.2.1"
+export const VERSION = "0.2.2"
 
 export const INSTRUCTIONS = `credential-use keeps passwords, tokens and API keys in a KeePassXC (KDBX) file. You manage them yourself, and the user approves every step in a form or page.
 - A task needs a secret the user has not stored: cred_add {name, kind, url…} without "secret"; the user types it and you never see it. Never ask for a secret in the chat.
