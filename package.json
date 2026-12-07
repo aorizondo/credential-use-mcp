@@ -1,6 +1,6 @@
 {
   "name": "credential-use-mcp",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "MCP server (stdio) that lets an AI agent use passwords, tokens and API keys without seeing them: a KeePassXC (KDBX) store, credential forms over MCP elicitation, and local authenticated HTTP proxies the user approves",
   "license": "MIT",
   "author": "Antonio Orizondo Leyva",
@@ -43,7 +43,7 @@
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x dist/src/index.js",
     "typecheck": "tsc --noEmit -p .",
-    "test": "npm run build && bun test/tools.test.ts && node test/stdio.test.mjs",
+    "test": "npm run build && bun test/tools.test.ts && bun test/kdbx-xmldom.test.ts && node test/stdio.test.mjs",
     "prepublishOnly": "npm run typecheck && npm test"
   },
   "dependencies": {
@@ -58,5 +58,8 @@
     "@types/node": "^22.0.0",
     "bun-types": "^1.1.0",
     "typescript": "^5.5.0"
+  },
+  "overrides": {
+    "@xmldom/xmldom": "^0.8.15"
   }
 }

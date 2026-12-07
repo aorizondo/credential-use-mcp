@@ -5,6 +5,26 @@ All notable changes to `credential-use-mcp`. Format based on
 
 ## [Unreleased]
 
+## [0.2.1] — 2026-12-07
+
+Dependency security fix.
+
+### Security
+
+- `@xmldom/xmldom` is overridden to `^0.8.15`. kdbxweb 2.1.1 pulled in 0.7.13, which is affected by
+  XML injection through unsafe CDATA, comment, processing-instruction, doctype, element and
+  attribute serialization, plus parser DoS and quadratic-time issues. Entry names, URLs, usernames
+  and notes can come from the agent, and they are serialized into the KDBX on save. `npm audit
+  --omit=dev` no longer reports `@xmldom/xmldom`. A `.kdbx` written by 0.2.0 still opens
+  (`test/fixtures/v0.2.0.kdbx`), and values with `<`, `&`, `]]>`, comment and PI markers round-trip
+  unchanged.
+
+### Changed
+
+- Line breaks in plain (unprotected) fields such as notes or URLs are read back as LF: `\r\n` and
+  `\r` become `\n`, as XML 1.0 requires of every parser (0.7.13 kept them). Passwords and protected
+  fields are not affected.
+
 ## [0.2.0] — 2026-12-07
 
 `cred_show` and proxy hardening.
