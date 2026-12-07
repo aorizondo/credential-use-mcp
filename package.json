@@ -1,6 +1,6 @@
 {
   "name": "credential-use-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "MCP server (stdio) that lets an AI agent use passwords, tokens and API keys without seeing them: a KeePassXC (KDBX) store, credential forms over MCP elicitation, and local authenticated HTTP proxies the user approves",
   "license": "MIT",
   "author": "Antonio Orizondo Leyva",

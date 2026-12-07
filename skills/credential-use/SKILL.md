@@ -1,6 +1,6 @@
 ---
 name: credential-use
-description: Manage and use passwords, tokens and API keys with the user's approval. Store a secret the user types in a form (cred_add) or one you propose for them to check, call services through an approved local proxy (proxy_open), and read a value only when approved (cred_reveal). Use whenever a task needs authentication or a stored secret.
+description: Manage and use passwords, tokens and API keys with the user's approval. Store a secret the user types in a form (cred_add) or one you propose for them to check, call services through an approved local proxy (proxy_open), read a value only when approved (cred_reveal), and show values to the user without receiving them (cred_show). Use whenever a task needs authentication, a stored secret, or the user wants to see one.
 ---
 
 # Managing and using credentials
@@ -44,17 +44,27 @@ The credential needs an `http(s)` URL for a proxy: its origin is the only place 
 ## Call the API
 
 1. `proxy_open { "credential": "github" }`. The first time, the user approves it for some
-   minutes and/or a number of requests.
-2. Use the returned `url` as the base URL:
+   minutes and/or a number of requests. The approval is **read-only** (GET, HEAD, OPTIONS)
+   unless the user ticks the write permission: add `"writes": true` when you need POST, PUT,
+   PATCH or DELETE, and the user decides.
+2. Use the returned `url` as the base URL and append the API path **after the prefix**:
 
    ```sh
-   curl -s http://127.0.0.1:43123/user/repos
+   curl -s http://127.0.0.1:43123/Xy7…/user/repos
    ```
 
    Do not add an `Authorization` header: the proxy adds the right one and drops yours.
 3. While the approval lasts, `proxy_open` returns the same proxy without asking. A `403` from
-   the proxy means it ran out: call `proxy_open` again.
+   the proxy means the approval ran out or the method is not allowed: call `proxy_open` again
+   (with `"writes": true` if it was a write).
 4. `proxy_close { "credential": "github" }` when done (it also ends the approval).
+
+## Show a secret to the user
+
+`cred_show { "items": [{ "name": "github" }, { "name": "db", "field": "token" }], "reason": "copy it into the VPN app" }`.
+The user sees the values in a form or a local page and you get only `{ shown, method, count, missing? }`:
+never the value, its length or a fragment. Use it whenever the user wants to see or copy a secret;
+`cred_reveal` is for when **you** need the value.
 
 ## Change, read or delete
 

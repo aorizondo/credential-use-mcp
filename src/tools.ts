@@ -30,7 +30,7 @@ import { approvalFields, describeGrant, readDecision, type Approvals } from "./a
 import type { Config } from "./config.js"
 import { elicitationSchema, text, validate, type Field } from "./fields.js"
 import { inferKind, publicMeta, type KdbxEntryRecord } from "./kdbx.js"
-import type { Pages } from "./page.js"
+import { TUNNEL_NOTE, type Pages } from "./page.js"
 import { Proxies } from "./proxy.js"
 import type { CredentialStore } from "./store.js"
 
@@ -53,6 +53,10 @@ interface FlowState {
   /** The credential the flow is about, when fixed from the start. */
   readonly name?: string
   readonly kind?: string
+  /** Multi-step tools (cred_show): where the flow is. */
+  readonly phase?: string
+  /** 2025-11-25 URL elicitations: the id to complete once the page is done. */
+  readonly elicitationId?: string
 }
 
 export const KINDS = [
@@ -171,17 +175,50 @@ function registerTools(mcp: McpServer, services: Services, mint: Mint): void {
   )
 
   mcp.registerTool(
+    "cred_show",
+    {
+      title: "Show stored secrets to the user (you never see them)",
+      description:
+        "Show the user one or more stored secrets on screen so they can read or copy them: the values go into a form or a " +
+        "local page the user opens, and you never receive them. Use it when the user wants to SEE a secret; prefer it over " +
+        "cred_reveal, which hands the value to you. Each item is a credential name plus an optional protected `field` " +
+        "(otherwise its password).",
+      inputSchema: z.object({
+        items: z
+          .array(
+            z.object({
+              name: z.string().describe("Credential name, as in cred_list"),
+              field: z.string().optional().describe("A protected field other than the password (as in cred_list's secretFields)"),
+            }),
+          )
+          .min(1)
+          .max(10)
+          .describe("What to show, 1 to 10 items"),
+        reason: z.string().describe("Why the user needs to see them, shown in the form or page"),
+      }),
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async (args, ctx) => guard(services, () => showSecrets(services, mcp, args, state(ctx, "cred_show"), ctx, mint)),
+  )
+
+  mcp.registerTool(
     "proxy_open",
     {
       title: "Open an authenticated proxy (asks the user)",
       description:
         "Open a local proxy to a stored HTTP credential's service: requests to the returned http://127.0.0.1 URL reach " +
-        "the service with the credential's authentication added, so you never handle the secret. The user approves it " +
-        "for some minutes and/or requests; while that lasts, calling it again returns the same proxy without asking.",
-      inputSchema: z.object({ credential: z.string().describe("Credential name, as in cred_list") }),
+        "the service with the credential's authentication added, so you never handle the secret. The URL includes a " +
+        "random path prefix: append the API path to it. The user approves it for some minutes and/or requests; while " +
+        "that lasts, calling it again returns the same proxy without asking. An approval is read-only (GET, HEAD, " +
+        "OPTIONS) unless the user ticked the write permission: pass `writes: true` if you need POST, PUT, PATCH or DELETE.",
+      inputSchema: z.object({
+        credential: z.string().describe("Credential name, as in cred_list"),
+        writes: z.boolean().optional().describe("Ask for write access (POST, PUT, PATCH, DELETE); the user decides"),
+      }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
-    async (args, ctx) => guard(services, () => openProxy(services, args.credential, state(ctx, "proxy_open"), ctx, asker(ctx))),
+    async (args, ctx) =>
+      guard(services, () => openProxy(services, args.credential, args.writes, state(ctx, "proxy_open"), ctx, asker(ctx))),
   )
 
   mcp.registerTool(
@@ -194,7 +231,9 @@ function registerTools(mcp: McpServer, services: Services, mint: Mint): void {
     },
     async () => {
       const proxies = services.proxies.list()
-      const approvals = services.approvals.list().map((grant) => ({ credential: grant.credential, remaining: describeGrant(grant) }))
+      const approvals = services.approvals
+        .list()
+        .map((grant) => ({ credential: grant.credential, remaining: describeGrant(grant), writes: grant.writes }))
       const lines = proxies.map((proxy) => `${proxy.credential}: ${proxy.url} → ${proxy.target} (${proxy.requests} requests)`)
       return ok(lines.length > 0 ? lines.join("\n") : "No open proxies.", { proxies, approvals })
     },
@@ -407,27 +446,246 @@ async function revealCredential(
 }
 
 // ---------------------------------------------------------------------------
+// Showing secrets to the user
+// ---------------------------------------------------------------------------
+
+interface ShowItem {
+  readonly name: string
+  readonly field?: string
+  readonly label: string
+  readonly value: string
+}
+
+/** Resolves every requested item before anything is asked: a missing one only loses itself. */
+async function resolveShowItems(
+  services: Services,
+  requested: ReadonlyArray<{ name: string; field?: string }>,
+): Promise<{ items: ShowItem[]; missing: string[] }> {
+  return services.store.read((kdbx) => {
+    const items: ShowItem[] = []
+    const missing: string[] = []
+    for (const request of requested) {
+      const name = text(request.name)
+      if (!name) continue
+      const record = kdbx.get(name)
+      const field = text(request.field)
+      if (!record) {
+        missing.push(name)
+        continue
+      }
+      if (field) {
+        if (!record.protectedFields.includes(field) || !record.fields[field]) missing.push(name)
+        else items.push({ name, field, label: `${name} (${field})`, value: record.fields[field]! })
+      } else if (!record.password) missing.push(name)
+      else items.push({ name, label: `${name} (password)`, value: record.password })
+    }
+    return { items, missing: [...new Set(missing)] }
+  })
+}
+
+async function showSecrets(
+  services: Services,
+  mcp: McpServer,
+  args: { items: Array<{ name: string; field?: string }>; reason: string },
+  state: FlowState | undefined,
+  ctx: Ctx,
+  mint: Mint,
+): Promise<ToolResult> {
+  const reason = text(args.reason)
+  if (!reason) return failure("reason is required: tell the user why they need to see the secrets.")
+  const resolved = await resolveShowItems(services, args.items)
+  if (resolved.items.length === 0)
+    return failure(`None of these credentials can be shown: ${resolved.missing.join(", ")}. Use cred_list, or cred_add to ask the user for one.`)
+  const support = elicitationSupport(mcp, ctx)
+  // A cred_show page is loopback only, whatever CREDUSE_URL_ACCESS says.
+  const methods = { form: support.form, url: support.url && services.config.urlAccess !== "opentunnel" }
+  if (!methods.form && !methods.url)
+    return failure(
+      "This MCP client cannot show a form and its page server is not available, so the secrets cannot be shown without " +
+        "sending them to you. Nothing was shown.",
+    )
+  if (!state) {
+    if (methods.form && methods.url) {
+      const method: Field = {
+        key: "method",
+        label: "How to show them",
+        type: "choice",
+        required: true,
+        default: "url",
+        options: [
+          { value: "url", label: "On a local page (link, one use, not stored by OpenCode)" },
+          { value: "form", label: "Here, in this window" },
+        ],
+      }
+      const listed = resolved.items.map((item) => `- ${item.label}`).join("\n")
+      return inputRequired({
+        inputRequests: {
+          entry: inputRequired.elicit({
+            message: `The agent asks to show you these secrets:\n${listed}\n\nIts reason: ${reason}\n\nIt will not see the values.`,
+            requestedSchema: elicitationSchema([method]) as never,
+          }),
+        },
+        requestState: await mint({ tool: "cred_show", mode: "form", phase: "method" }),
+      })
+    }
+    return sendShow(services, mcp, mint, resolved, reason, methods.url ? "url" : "form")
+  }
+  if (state.phase === "method") {
+    const view = inputResponse(ctx.mcpReq.inputResponses, "entry")
+    if (view.kind === "elicit" && view.action === "decline") return ok("The user did not approve showing the secrets.", { denied: true })
+    if (view.kind === "elicit" && view.action === "cancel") return ok("The user cancelled; nothing was shown.", { cancelled: true })
+    const chosen = text(acceptedContent<Record<string, unknown>>(ctx.mcpReq.inputResponses, "entry")?.method)
+    const method = chosen === "form" ? (methods.form ? "form" : "url") : methods.url ? "url" : "form"
+    return sendShow(services, mcp, mint, resolved, reason, method)
+  }
+  if (state.mode === "form") {
+    const view = inputResponse(ctx.mcpReq.inputResponses, "entry")
+    if (view.kind === "elicit" && (view.action === "decline" || view.action === "cancel"))
+      return ok("The user closed the form; nothing else was shown.", { cancelled: true })
+    return shown(resolved, "form")
+  }
+  const view = inputResponse(ctx.mcpReq.inputResponses, "entry")
+  if (view.kind === "elicit" && view.action === "decline") return ok("The user did not approve showing the secrets.", { denied: true })
+  if (view.kind === "elicit" && view.action === "cancel") return ok("The user cancelled; nothing was shown.", { cancelled: true })
+  const token = state.token
+  if (token && services.pages.take(token)) {
+    await completeElicitation(mcp, state)
+    return shown(resolved, "url")
+  }
+  if (token && state.urls?.[0] && services.pages.pending(token))
+    return inputRequired({
+      inputRequests: {
+        entry: inputRequired.elicitUrl({
+          message: `${urlShowMessage(resolved, reason)}\nSubmit the page, then confirm here.`,
+          url: state.urls[0],
+        }),
+      },
+      requestState: await mint(state),
+    })
+  await completeElicitation(mcp, state)
+  const wasShown = token !== undefined && services.pages.revealed(token)
+  return ok(
+    wasShown
+      ? "The page expired after five minutes. It had already been shown, so treat those values as displayed; they were not sent to you."
+      : "The page expired after five minutes and nothing was shown. Ask again if you still need it.",
+    { expired: true },
+  )
+}
+
+/** Sends the chosen method: a form-mode elicitation, or a loopback page. */
+async function sendShow(
+  services: Services,
+  mcp: McpServer,
+  mint: Mint,
+  resolved: { items: ShowItem[]; missing: string[] },
+  reason: string,
+  method: "form" | "url",
+): Promise<ToolResult> {
+  if (method === "form") {
+    const done: Field = { key: "done", label: "Done", type: "boolean", required: true, default: true }
+    return inputRequired({
+      inputRequests: {
+        entry: inputRequired.elicit({
+          message: formShowMessage(resolved.items, reason),
+          requestedSchema: elicitationSchema([done]) as never,
+        }),
+      },
+      requestState: await mint({ tool: "cred_show", mode: "form", phase: "showing" }),
+    })
+  }
+  const page = await services.pages.createReveal({
+    title: `Show ${resolved.items.length} secret(s)`,
+    message: `The agent asks to show you: ${resolved.items.map((item) => item.label).join(", ")}. Its reason: ${reason}`,
+    items: resolved.items.map(({ label, value }) => ({ label, value })),
+  })
+  // The completion notification only exists on 2025-11-25 (2026-07-28 removed it).
+  const elicitationId = mcp.server.getNegotiatedProtocolVersion() === "2025-11-25" ? randomBytes(16).toString("hex") : undefined
+  return inputRequired({
+    inputRequests: {
+      entry: inputRequired.elicitUrl({
+        message: urlShowMessage(resolved, reason),
+        url: page.url,
+        ...(elicitationId ? { elicitationId } : {}),
+      } as never),
+    },
+    requestState: await mint({
+      tool: "cred_show",
+      mode: "url",
+      phase: "showing",
+      token: page.token,
+      urls: [page.url],
+      ...(elicitationId ? { elicitationId } : {}),
+    }),
+  })
+}
+
+async function completeElicitation(mcp: McpServer, state: FlowState): Promise<void> {
+  if (!state.elicitationId) return
+  try {
+    await mcp.server.createElicitationCompletionNotifier(state.elicitationId)()
+  } catch {
+    // No completion channel on the negotiated revision: the tool result is the completion.
+  }
+}
+
+/** The form the user reads: each label, then its value alone on its own line. */
+function formShowMessage(items: readonly ShowItem[], reason: string): string {
+  const blocks = items.map((item) => `${item.label}\n${item.value}`)
+  return `The agent asked to show you these secrets; it does not receive them.\nReason: ${reason}\n\n${blocks.join("\n\n")}\n\nThe form does not store them: copy what you need, then press Done.`
+}
+
+function urlShowMessage(resolved: { items: ShowItem[] }, reason: string): string {
+  return (
+    `The agent asks to show you: ${resolved.items.map((item) => item.label).join(", ")}.\n` +
+    `Its reason: ${reason}\n\n` +
+    "Open the link to a page served only from this computer (127.0.0.1, never a tunnel). The values appear after you " +
+    "press Show; the link works once and expires in 5 minutes."
+  )
+}
+
+function shown(resolved: { items: ShowItem[]; missing: string[] }, method: "form" | "url"): CallToolResult {
+  const where = method === "form" ? "a form" : "a local page"
+  const notFound = resolved.missing.length > 0 ? ` Not found: ${resolved.missing.join(", ")}.` : ""
+  return ok(`Shown ${resolved.items.length} secret(s) through ${where}: ${resolved.items.map((item) => item.label).join(", ")}.${notFound} They were not sent to you.`, {
+    shown: true,
+    method,
+    count: resolved.items.length,
+    ...(resolved.missing.length > 0 ? { missing: resolved.missing } : {}),
+  })
+}
+
+// ---------------------------------------------------------------------------
 // Proxies
 // ---------------------------------------------------------------------------
 
-async function openProxy(services: Services, nameArg: string, state: FlowState | undefined, ctx: Ctx, ask: Asker): Promise<ToolResult> {
+async function openProxy(
+  services: Services,
+  nameArg: string,
+  writesArg: boolean | undefined,
+  state: FlowState | undefined,
+  ctx: Ctx,
+  ask: Asker,
+): Promise<ToolResult> {
   const name = state?.name ?? text(nameArg)
   if (!name) return failure("credential is required.")
   const record = await services.store.read((kdbx) => kdbx.get(name))
   if (!record) return failure(`No credential named "${name}". Use cred_list, or cred_add to ask the user for it.`)
   const unsupported = Proxies.unsupported(record)
   if (unsupported) return failure(unsupported)
-  const fields = approvalFields(services.config.approval)
-  if (!services.approvals.valid(name)) {
+  const needsWrites = writesArg === true
+  // A read-only approval does not cover what the agent now asks for: ask again for writes.
+  const current = services.approvals.valid(name)
+  if (!current || (needsWrites && !current.writes)) {
+    const fields = approvalFields(services.config.approval, needsWrites)
     const target = new URL(record.url).origin
-    if (!state)
-      return ask(
-        { tool: "proxy_open", name },
-        `Allow the agent to use "${name}"`,
-        `The agent wants to call ${target} with the credential "${name}" through a local proxy. ` +
-          "It will not see the secret. For how long, or how many requests?",
-        fields,
-      )
+    const methods = needsWrites
+      ? "reads and writes (GET, HEAD, OPTIONS, POST, PUT, PATCH, DELETE)"
+      : "reads only (GET, HEAD, OPTIONS)"
+    const message =
+      `The agent wants to call ${target} with the credential "${name}" through a local proxy. ` +
+      `It asks for ${methods}; the write permission is off unless you tick it. It will not see the secret. ` +
+      "For how long, or how many requests?"
+    if (!state) return ask({ tool: "proxy_open", name }, `Allow the agent to use "${name}"`, message, fields)
     const read = readAnswer(services, state, ctx)
     if (read.kind !== "values") return read.kind === "stopped" ? read.result : askAgain(ask, state, fields, read.values, "The page was not submitted yet.")
     const grant = services.approvals.grant(name, readDecision(read.values))
@@ -435,10 +693,14 @@ async function openProxy(services: Services, nameArg: string, state: FlowState |
   }
   const proxy = await services.proxies.open(record)
   const grant = services.approvals.valid(name)
+  const writes = grant?.writes === true
+  const writeNote = writes
+    ? "Writes and deletes are allowed."
+    : "Read-only: POST, PUT, PATCH and DELETE get 403 until you call proxy_open with writes: true."
   return ok(
-    `Proxy ready: use ${proxy.url} as the base URL (${proxy.auth} added for you; do not send your own Authorization). ` +
-      `Approval: ${grant ? describeGrant(grant) : "none"}. Close it with proxy_close when done.`,
-    { ok: true, proxy, approval: grant ? describeGrant(grant) : null },
+    `Proxy ready: use ${proxy.url} as the base URL and append the API path to it (${proxy.auth} added for you; do not send ` +
+      `your own Authorization). Approval: ${grant ? describeGrant(grant) : "none"}. ${writeNote} Close it with proxy_close when done.`,
+    { ok: true, proxy, approval: grant ? describeGrant(grant) : null, writes },
   )
 }
 
@@ -488,8 +750,9 @@ function makeAsker(services: Services, mcp: McpServer, ctx: Ctx, mint: Mint): As
 
 function urlElicitation(message: string, urls: readonly string[], requestState: string): InputRequiredResult {
   const alternative = urls.length > 1 ? `\nFrom another machine: ${urls[1]}` : ""
+  const tunneled = urls.some((url) => !url.startsWith("http://127.0.0.1:")) ? `\n\n${TUNNEL_NOTE}` : ""
   return inputRequired({
-    inputRequests: { entry: inputRequired.elicitUrl({ message: `${message}\nOpen the link, fill the page, then confirm here.${alternative}`, url: urls[0]! }) },
+    inputRequests: { entry: inputRequired.elicitUrl({ message: `${message}${tunneled}\nOpen the link, fill the page, then confirm here.${alternative}`, url: urls[0]! }) },
     requestState,
   })
 }

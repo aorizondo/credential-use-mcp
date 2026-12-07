@@ -14,6 +14,8 @@ export interface Grant {
   readonly expiresAt: number | null
   /** null: no request limit. */
   usesLeft: number | null
+  /** Whether the grant allows methods other than GET, HEAD and OPTIONS. */
+  readonly writes: boolean
 }
 
 export type Decision = "deny" | "once" | "time" | "uses" | "both"
@@ -33,7 +35,7 @@ export class Approvals {
   }
 
   /** Records the user's answer; null for "deny". */
-  grant(credential: string, answer: { decision: Decision; minutes?: number; uses?: number }, now = Date.now()): Grant | null {
+  grant(credential: string, answer: { decision: Decision; minutes?: number; uses?: number; writes?: boolean }, now = Date.now()): Grant | null {
     if (answer.decision === "deny") {
       this.#grants.delete(credential)
       return null
@@ -45,6 +47,7 @@ export class Approvals {
       createdAt: now,
       expiresAt: timed ? now + Math.max(1, answer.minutes ?? 15) * 60_000 : null,
       usesLeft: answer.decision === "once" ? 1 : counted ? Math.max(1, answer.uses ?? 1) : null,
+      writes: answer.writes === true,
     }
     this.#grants.set(credential, grant)
     return grant
@@ -58,6 +61,12 @@ export class Approvals {
     return true
   }
 
+  /** Gives a spent request back (the upstream was unreachable): no effect without a live grant. */
+  refund(credential: string): void {
+    const grant = this.#grants.get(credential)
+    if (grant && grant.usesLeft !== null) grant.usesLeft++
+  }
+
   revoke(credential: string): boolean {
     return this.#grants.delete(credential)
   }
@@ -68,7 +77,7 @@ export class Approvals {
 }
 
 /** The approval form. Defaults come from CREDUSE_APPROVAL_MINUTES / CREDUSE_APPROVAL_USES. */
-export function approvalFields(defaults: { minutes: number; uses: number }): Field[] {
+export function approvalFields(defaults: { minutes: number; uses: number }, writesRequested = false): Field[] {
   return [
     {
       key: "decision",
@@ -86,16 +95,23 @@ export function approvalFields(defaults: { minutes: number; uses: number }): Fie
     },
     { key: "minutes", label: "Minutes", type: "number", minimum: 1, default: defaults.minutes },
     { key: "uses", label: "Requests", type: "number", minimum: 1, default: defaults.uses > 0 ? defaults.uses : 20 },
+    {
+      key: "writes",
+      label: "Allow writes and deletes (POST, PUT, PATCH, DELETE)",
+      type: "boolean",
+      default: writesRequested,
+    },
   ]
 }
 
-export function readDecision(values: Record<string, unknown>): { decision: Decision; minutes?: number; uses?: number } {
+export function readDecision(values: Record<string, unknown>): { decision: Decision; minutes?: number; uses?: number; writes: boolean } {
   const decision = text(values.decision)
   const known: Decision[] = ["deny", "once", "time", "uses", "both"]
   return {
     decision: known.includes(decision as Decision) ? (decision as Decision) : "deny",
     minutes: count(values.minutes),
     uses: count(values.uses),
+    writes: values.writes === true,
   }
 }
 
@@ -103,5 +119,6 @@ export function describeGrant(grant: Grant, now = Date.now()): string {
   const parts: string[] = []
   if (grant.expiresAt !== null) parts.push(`${Math.max(0, Math.round((grant.expiresAt - now) / 60_000))} min left`)
   if (grant.usesLeft !== null) parts.push(`${grant.usesLeft} request(s) left`)
-  return parts.length > 0 ? parts.join(", ") : "no limit"
+  parts.push(grant.writes ? "writes allowed" : "read-only")
+  return parts.join(", ")
 }

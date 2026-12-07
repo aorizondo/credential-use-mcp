@@ -5,6 +5,67 @@ All notable changes to `credential-use-mcp`. Format based on
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-07
+
+`cred_show` and proxy hardening.
+
+### Added
+
+- `cred_show`: shows 1–10 stored secrets to the user, never to the agent. With both methods
+  available it first asks how to show them (a one-use local page, listed first, or a form);
+  with only one it goes straight there. The result is `{ shown, method, count, missing? }`,
+  `{ denied }`, `{ cancelled }` or `{ expired }`, and never contains a value, a length or a
+  fragment. `field` picks a protected field other than the password; items that cannot be
+  shown are listed by name and the rest are still shown.
+
+### Security
+
+- The proxy builds the upstream URL from the credential's target origin and sets pathname and
+  search on it, then requires the origin to be unchanged. Absolute-form request targets and
+  ones starting with `//` are refused, so a traversal path (`/x/..//evil.com/robar`) can no
+  longer redirect an authenticated request to another host.
+- Each proxy gets a random path prefix (`randomBytes(24)`, base64url) and its URL is
+  `http://127.0.0.1:<port>/<prefix>`; a request without it gets 404 (constant-time compare)
+  and does not consume an approval. `Host` must be `127.0.0.1:<port>` or `localhost:<port>`,
+  and requests with an `Origin` header or `Sec-Fetch-Site: cross-site` get 403.
+- Approvals cover methods: the form has a `writes` checkbox (off by default) and a grant
+  without it only allows GET, HEAD and OPTIONS; other methods get 403 without spending a use.
+  `proxy_open` accepts `writes: true` to pre-tick the box (the user decides). The method is
+  compared case-insensitively and a grant with writes allows only GET, HEAD, OPTIONS, POST,
+  PUT, PATCH and DELETE: anything else (TRACE, CONNECT…) gets 403.
+- `X-HTTP-Method-Override`, `X-HTTP-Method` and `X-Method-Override` are dropped from requests,
+  so a read-only grant cannot become a write through an upstream that honours them.
+- Every forwarded response header value (`Location`, `Set-Cookie`, `WWW-Authenticate`,
+  `Refresh`, …) is scrubbed for the secret, not only the body.
+- Text responses are scrubbed for the literal secret, standard base64, base64url with and
+  without padding, percent-encoding, the JSON-escaped form and hex in both cases, longest
+  first. Limit: a secret at an arbitrary offset inside a larger base64 blob is not caught.
+- `cred_show` pages are loopback-only (never published through OpenTunnel), live five
+  minutes, reveal nothing on GET (link previewers and prefetchers consume nothing), accept a
+  single POST to reveal values in readonly fields with Copy buttons, check the Host header
+  and refuse `Forwarded` / `X-Forwarded-*`. Pages served through the OpenTunnel route now say
+  that the typed secret crosses that third-party service (encrypted by TLS).
+
+### Fixed
+
+- A secret shorter than four characters is scrubbed too: the four-character floor now applies
+  only to its encoded forms.
+- Every response body is scrubbed unless the content type is clearly binary (`image/`,
+  `audio/`, `video/`, `font/`, PDF, zip, gzip; `application/octet-stream` only when its bytes
+  are not valid UTF-8). A missing content type and `application/jwt` are scrubbed.
+- The approval is spent right before the upstream request, and a target that cannot be
+  reached gives the request back instead of consuming the grant.
+- Responses over 50 MB get a 502; the proxy buffers whole responses, so streaming and
+  server-sent events are not supported.
+- When a `cred_show` page expires after the user pressed Show, the result no longer says
+  nothing was shown.
+
+### Changed
+
+- README: with the form method the values travel in the MCP client's form (OpenCode 2.4.5
+  keeps them in memory only, but another client could log them), so the local page is
+  preferable when that matters.
+
 ## [0.1.0] — 2026-12-05
 
 First version.
